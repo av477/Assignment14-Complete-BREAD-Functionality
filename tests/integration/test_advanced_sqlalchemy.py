@@ -241,18 +241,16 @@ def test_calculation_count_in_queries(db_session):
 # ----- GET /users/{id}/calculations -----------------------------------------
 
 
-def test_user_calculations_route(client):
-    user = client.post(
-        "/users/register",
-        json={"username": "route_user", "email": "route@example.com", "password": "Secret123"},
-    ).json()
+def test_user_calculations_route(client, make_user):
+    user = make_user("route_user")
     for calculation_type in ("Add", "Divide"):
         client.post(
             "/calculations",
-            json={"a": 8, "b": 2, "type": calculation_type, "user_id": user["id"]},
+            json={"a": 8, "b": 2, "type": calculation_type},
+            headers=user["headers"],
         )
 
-    response = client.get(f"/users/{user['id']}/calculations")
+    response = client.get(f"/users/{user['id']}/calculations", headers=user["headers"])
 
     assert response.status_code == 200
     body = response.json()
@@ -262,5 +260,27 @@ def test_user_calculations_route(client):
     assert "password_hash" not in body
 
 
-def test_user_calculations_route_unknown_user(client):
-    assert client.get(f"/users/{uuid.uuid4()}/calculations").status_code == 404
+def test_user_calculations_route_needs_a_token(client, make_user):
+    user = make_user("route_user")
+    response = client.get(f"/users/{user['id']}/calculations")
+    assert response.status_code == 401
+    assert response.headers["www-authenticate"] == "Bearer"
+
+
+def test_user_calculations_route_hides_other_users(client, make_user):
+    owner = make_user("route_user")
+    other = make_user("nosy_user")
+    client.post(
+        "/calculations", json={"a": 1, "b": 2, "type": "Add"}, headers=owner["headers"]
+    )
+
+    response = client.get(f"/users/{owner['id']}/calculations", headers=other["headers"])
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "User not found"}
+
+
+def test_user_calculations_route_unknown_user(client, make_user):
+    user = make_user("route_user")
+    response = client.get(f"/users/{uuid.uuid4()}/calculations", headers=user["headers"])
+    assert response.status_code == 404

@@ -5,12 +5,16 @@ Auth:  POST /register and POST /login return a JWT (bad input -> 400,
        wrong password -> 401). /users/register and /users/login are the
        older username-based versions and still work.
 
-Calculation routes follow BREAD:
-    Browse  GET    /calculations            (optionally ?user_id=...)
+Calculation routes follow BREAD. Every one needs ``Authorization: Bearer
+<token>`` (401 without it) and only ever touches the logged-in user's own
+calculations:
+    Browse  GET    /calculations            the user's calculations, oldest first
     Read    GET    /calculations/{id}
-    Edit    PATCH  /calculations/{id}
-    Add     POST   /calculations
+    Edit    PATCH  /calculations/{id}       new a and/or b; the result is recomputed
+    Add     POST   /calculations            {"a", "b", "type"}; the owner comes from the token
     Delete  DELETE /calculations/{id}
+Another user's calculation answers 404, exactly like one that doesn't exist,
+so the API never reveals which ids belong to someone else.
 """
 
 from pathlib import Path
@@ -30,7 +34,6 @@ from app.config import get_settings
 from app.database import get_db
 from app.models import Calculation, User
 from app.operations.calculations import (
-    UserNotFoundError,
     create_calculation,
     delete_calculation,
     get_calculation,
@@ -127,25 +130,43 @@ def calculate(calc_in: CalculationBase):
     "/calculations",
     response_model=CalculationRead,
     status_code=status.HTTP_201_CREATED,
-    responses=error_responses(404),
+    responses=error_responses(401),
 )
-def add_calculation(calc_in: CalculationCreate, db: Session = Depends(get_db)):
+def add_calculation(
+    calc_in: CalculationBase,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Add: save a new calculation for the logged-in user.
+
+    The body is ``{"a", "b", "type"}``. The owner is always the user in the
+    token; a ``user_id`` in the body is ignored, so nobody can save a
+    calculation under someone else's account.
+    """
     try:
-        return create_calculation(db, calc_in)
-    except UserNotFoundError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        return create_calculation(
+            db, CalculationCreate(**calc_in.model_dump(), user_id=current_user.id)
+        )
     except CalculationError as exc:
         raise calculation_error(exc) from exc
 
 
-@app.get("/calculations", response_model=list[CalculationRead])
-def read_calculations(user_id: UUID | None = None, db: Session = Depends(get_db)):
-    return list_calculations(db, user_id)
+@app.get(
+    "/calculations",
+    response_model=list[CalculationRead],
+    responses=error_responses(401),
+)
+def browse_calculations(
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db)
+):
+    """Browse: every calculation of the logged-in user, oldest first."""
+    return list_calculations(db, current_user.id)
 
 
-def find_calculation(calculation_id: UUID, db: Session) -> Calculation:
+def find_own_calculation(calculation_id: UUID, user: User, db: Session) -> Calculation:
+    """The calculation if it exists AND belongs to ``user``, otherwise 404."""
     calculation = get_calculation(db, calculation_id)
-    if calculation is None:
+    if calculation is None or calculation.user_id != user.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Calculation not found")
     return calculation
 
@@ -153,21 +174,30 @@ def find_calculation(calculation_id: UUID, db: Session) -> Calculation:
 @app.get(
     "/calculations/{calculation_id}",
     response_model=CalculationRead,
-    responses=error_responses(404),
+    responses=error_responses(401, 404),
 )
-def read_calculation(calculation_id: UUID, db: Session = Depends(get_db)):
-    return find_calculation(calculation_id, db)
+def read_calculation(
+    calculation_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Read: one of the logged-in user's calculations."""
+    return find_own_calculation(calculation_id, current_user, db)
 
 
 @app.patch(
     "/calculations/{calculation_id}",
     response_model=CalculationRead,
-    responses=error_responses(404),
+    responses=error_responses(401, 404),
 )
 def edit_calculation(
-    calculation_id: UUID, changes: CalculationUpdate, db: Session = Depends(get_db)
+    calculation_id: UUID,
+    changes: CalculationUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ):
-    calculation = find_calculation(calculation_id, db)
+    """Edit: change ``a`` and/or ``b``; the result is recomputed and saved."""
+    calculation = find_own_calculation(calculation_id, current_user, db)
     try:
         return update_calculation(db, calculation, changes)
     except CalculationError as exc:
@@ -177,11 +207,15 @@ def edit_calculation(
 @app.delete(
     "/calculations/{calculation_id}",
     status_code=status.HTTP_204_NO_CONTENT,
-    responses=error_responses(404),
+    responses=error_responses(401, 404),
 )
-def remove_calculation(calculation_id: UUID, db: Session = Depends(get_db)) -> None:
-    """Delete a calculation. Answers 204 with no body, or 404 if it doesn't exist."""
-    delete_calculation(db, find_calculation(calculation_id, db))
+def remove_calculation(
+    calculation_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> None:
+    """Delete: answers 204 with no body, or 404 if it doesn't exist or isn't yours."""
+    delete_calculation(db, find_own_calculation(calculation_id, current_user, db))
 
 
 # ----- Register and log in (used by register.html and login.html) --------
@@ -287,10 +321,16 @@ def read_user(user_id: UUID, db: Session = Depends(get_db)):
 @app.get(
     "/users/{user_id}/calculations",
     response_model=UserCalculations,
-    responses=error_responses(404),
+    responses=error_responses(401, 404),
 )
-def read_user_calculations(user_id: UUID, db: Session = Depends(get_db)):
-    user = get_user_with_calculations(db, user_id)
+def read_user_calculations(
+    user_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """A user's profile with all their calculations. Needs a login, and you
+    can only see your own: any other user id answers 404, like an unknown one."""
+    user = get_user_with_calculations(db, user_id) if user_id == current_user.id else None
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
     return user

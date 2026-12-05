@@ -30,19 +30,21 @@ def json_schema(part):
 
 # (method, path, request body schema, success code, response schema, documented errors)
 ROUTES = [
-    ("post", "/calculations", "CalculationCreate", "201", "CalculationRead", {"404", "422"}),
-    ("get", "/calculations", None, "200", "list[CalculationRead]", {"422"}),
-    ("get", "/calculations/{calculation_id}", None, "200", "CalculationRead", {"404", "422"}),
+    ("post", "/calculations", "CalculationBase", "201", "CalculationRead", {"401", "422"}),
+    ("get", "/calculations", None, "200", "list[CalculationRead]", {"401"}),
+    ("get", "/calculations/{calculation_id}", None, "200", "CalculationRead",
+     {"401", "404", "422"}),
     ("patch", "/calculations/{calculation_id}", "CalculationUpdate", "200", "CalculationRead",
-     {"404", "422"}),
-    ("delete", "/calculations/{calculation_id}", None, "204", None, {"404", "422"}),
+     {"401", "404", "422"}),
+    ("delete", "/calculations/{calculation_id}", None, "204", None, {"401", "404", "422"}),
     ("post", "/register", "RegisterRequest", "201", "Token", {"400", "409", "422"}),
     ("post", "/login", "LoginRequest", "200", "Token", {"400", "401", "422"}),
     ("post", "/users/register", "UserCreate", "201", "UserRead", {"409", "422"}),
     ("post", "/users/login", "UserLogin", "200", "Token", {"401", "422"}),
     ("get", "/users/me", None, "200", "UserRead", {"401"}),
     ("get", "/users/{user_id}", None, "200", "UserRead", {"404", "422"}),
-    ("get", "/users/{user_id}/calculations", None, "200", "UserCalculations", {"404", "422"}),
+    ("get", "/users/{user_id}/calculations", None, "200", "UserCalculations",
+     {"401", "404", "422"}),
 ]
 
 
@@ -59,18 +61,26 @@ def test_route_is_documented(spec, method, path, request_body, code, response, e
         assert schema_name(json_schema(operation["responses"][error])) == "ErrorMessage"
 
 
-def test_only_users_me_requires_a_token(spec):
+def test_calculation_routes_and_users_me_require_a_token(spec):
     assert spec["components"]["securitySchemes"]["HTTPBearer"] == {
         "type": "http",
         "scheme": "bearer",
     }
-    secured = [
+    secured = {
         (method, path)
         for path, operations in spec["paths"].items()
         for method, operation in operations.items()
         if operation.get("security")
-    ]
-    assert secured == [("get", "/users/me")]
+    }
+    assert secured == {
+        ("post", "/calculations"),
+        ("get", "/calculations"),
+        ("get", "/calculations/{calculation_id}"),
+        ("patch", "/calculations/{calculation_id}"),
+        ("delete", "/calculations/{calculation_id}"),
+        ("get", "/users/me"),
+        ("get", "/users/{user_id}/calculations"),
+    }
 
 
 def test_no_response_schema_exposes_a_password(spec):

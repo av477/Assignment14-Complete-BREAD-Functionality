@@ -97,11 +97,19 @@ def test_login_does_not_change_the_stored_hash(client, db_session, user_id):
 # ----- Calculations: create, retrieve, update, delete (checked in DB) ----------
 
 
-def test_calculation_lifecycle_is_stored_in_db(client, db_session, user_id):
-    # Create
-    created = client.post(
-        "/calculations", json={"a": 9, "b": 3, "type": "Sub", "user_id": user_id}
+@pytest.fixture
+def auth(client, user_id):
+    """Log in as USER; the calculation routes all need this header."""
+    response = client.post(
+        "/users/login", json={"username": USER["username"], "password": USER["password"]}
     )
+    assert response.status_code == 200
+    return {"Authorization": f"Bearer {response.json()['access_token']}"}
+
+
+def test_calculation_lifecycle_is_stored_in_db(client, db_session, user_id, auth):
+    # Create: the owner is the logged-in user
+    created = client.post("/calculations", json={"a": 9, "b": 3, "type": "Sub"}, headers=auth)
     assert created.status_code == 201
     calc_id = created.json()["id"]
     row = calculation_row(db_session, calc_id)
@@ -109,17 +117,17 @@ def test_calculation_lifecycle_is_stored_in_db(client, db_session, user_id):
     assert str(row["user_id"]) == user_id
 
     # Retrieve: the API answers with what is in the table
-    read = client.get(f"/calculations/{calc_id}").json()
+    read = client.get(f"/calculations/{calc_id}", headers=auth).json()
     assert (read["type"], read["a"], read["b"], read["result"]) == ("Sub", 9, 3, 6)
 
     # Update: new numbers and a recomputed result are saved
-    updated = client.patch(f"/calculations/{calc_id}", json={"b": 10})
+    updated = client.patch(f"/calculations/{calc_id}", json={"b": 10}, headers=auth)
     assert updated.status_code == 200
     row = calculation_row(db_session, calc_id)
     assert (row["type"], row["a"], row["b"], row["result"]) == ("Sub", 9, 10, -1)
 
     # Delete: the row is gone, the user stays
-    assert client.delete(f"/calculations/{calc_id}").status_code == 204
+    assert client.delete(f"/calculations/{calc_id}", headers=auth).status_code == 204
     assert calculation_row(db_session, calc_id) is None
     assert user_row(db_session, USER["username"]) is not None
 
@@ -129,13 +137,21 @@ def test_calculation_lifecycle_is_stored_in_db(client, db_session, user_id):
     [("Add", 2, 3, 5), ("Sub", 2, 3, -1), ("Multiply", 2, 3, 6), ("Divide", 3, 2, 1.5)],
 )
 def test_each_type_is_stored_with_its_result(
-    client, db_session, user_id, calculation_type, a, b, expected
+    client, db_session, auth, calculation_type, a, b, expected
 ):
     response = client.post(
-        "/calculations", json={"a": a, "b": b, "type": calculation_type, "user_id": user_id}
+        "/calculations", json={"a": a, "b": b, "type": calculation_type}, headers=auth
     )
     row = calculation_row(db_session, response.json()["id"])
     assert (row["type"], row["result"]) == (calculation_type, expected)
+
+
+def test_no_token_stores_nothing(client, db_session, user_id):
+    response = client.post(
+        "/calculations", json={"a": 1, "b": 2, "type": "Add", "user_id": user_id}
+    )
+    assert response.status_code == 401
+    assert count(db_session, "calculations") == 0
 
 
 # ----- Invalid data: status code, error body, nothing stored --------------------
@@ -150,15 +166,12 @@ def test_each_type_is_stored_with_its_result(
         ({"a": 1, "b": 2, "type": "Power"}, ["body", "type"], "Input should be"),
         ({"a": 1, "b": 2}, ["body", "type"], "Field required"),
         ({"a": 1, "b": 0, "type": "Divide"}, ["body"], "b must not be zero"),
-        ({"a": 1, "b": 2, "type": "Add", "user_id": "123"}, ["body", "user_id"], "UUID"),
     ],
 )
 def test_invalid_calculation_returns_422_and_stores_nothing(
-    client, db_session, user_id, payload, loc, message
+    client, db_session, auth, payload, loc, message
 ):
-    body = {"user_id": user_id, **payload}
-
-    response = client.post("/calculations", json=body)
+    response = client.post("/calculations", json=payload, headers=auth)
 
     assert response.status_code == 422
     error = response.json()["detail"][0]
@@ -167,22 +180,12 @@ def test_invalid_calculation_returns_422_and_stores_nothing(
     assert count(db_session, "calculations") == 0
 
 
-def test_result_too_large_returns_422_and_stores_nothing(client, db_session, user_id):
+def test_result_too_large_returns_422_and_stores_nothing(client, db_session, auth):
     response = client.post(
-        "/calculations", json={"a": 1e308, "b": 10, "type": "Multiply", "user_id": user_id}
+        "/calculations", json={"a": 1e308, "b": 10, "type": "Multiply"}, headers=auth
     )
     assert response.status_code == 422
     assert response.json() == {"detail": "Result is too large to store"}
-    assert count(db_session, "calculations") == 0
-
-
-def test_unknown_user_returns_404_and_stores_nothing(client, db_session):
-    missing = uuid.uuid4()
-    response = client.post(
-        "/calculations", json={"a": 1, "b": 2, "type": "Add", "user_id": str(missing)}
-    )
-    assert response.status_code == 404
-    assert response.json() == {"detail": f"User {missing} not found"}
     assert count(db_session, "calculations") == 0
 
 
@@ -195,12 +198,12 @@ def test_unknown_user_returns_404_and_stores_nothing(client, db_session):
         ({"a": 1e308, "b": 1e-308}, 422, "Result is too large to store"),
     ],
 )
-def test_invalid_update_leaves_row_unchanged(client, db_session, user_id, changes, status, detail):
+def test_invalid_update_leaves_row_unchanged(client, db_session, auth, changes, status, detail):
     calc_id = client.post(
-        "/calculations", json={"a": 8, "b": 2, "type": "Divide", "user_id": user_id}
+        "/calculations", json={"a": 8, "b": 2, "type": "Divide"}, headers=auth
     ).json()["id"]
 
-    response = client.patch(f"/calculations/{calc_id}", json=changes)
+    response = client.patch(f"/calculations/{calc_id}", json=changes, headers=auth)
 
     assert response.status_code == status
     if detail is not None:
@@ -209,19 +212,36 @@ def test_invalid_update_leaves_row_unchanged(client, db_session, user_id, change
     assert (row["a"], row["b"], row["result"]) == (8, 2, 4)
 
 
+def test_other_user_cannot_change_or_delete_row(client, db_session, auth, make_user):
+    calc_id = client.post(
+        "/calculations", json={"a": 8, "b": 2, "type": "Divide"}, headers=auth
+    ).json()["id"]
+    intruder = make_user("intruder")["headers"]
+
+    assert client.patch(
+        f"/calculations/{calc_id}", json={"a": 100}, headers=intruder
+    ).status_code == 404
+    assert client.delete(f"/calculations/{calc_id}", headers=intruder).status_code == 404
+
+    row = calculation_row(db_session, calc_id)
+    assert (row["a"], row["b"], row["result"]) == (8, 2, 4)
+
+
 @pytest.mark.parametrize(
     ("method", "body"),
     [("get", None), ("patch", {"a": 1}), ("delete", None)],
 )
-def test_missing_calculation_returns_404_error_body(client, method, body):
+def test_missing_calculation_returns_404_error_body(client, auth, method, body):
     kwargs = {"json": body} if body is not None else {}
-    response = client.request(method.upper(), f"/calculations/{uuid.uuid4()}", **kwargs)
+    response = client.request(
+        method.upper(), f"/calculations/{uuid.uuid4()}", headers=auth, **kwargs
+    )
     assert response.status_code == 404
     assert response.json() == {"detail": "Calculation not found"}
 
 
 @pytest.mark.parametrize("method", ["GET", "PATCH", "DELETE"])
-def test_malformed_calculation_id_returns_422(client, method):
-    response = client.request(method, "/calculations/not-a-uuid", json={"a": 1})
+def test_malformed_calculation_id_returns_422(client, auth, method):
+    response = client.request(method, "/calculations/not-a-uuid", json={"a": 1}, headers=auth)
     assert response.status_code == 422
     assert response.json()["detail"][0]["loc"] == ["path", "calculation_id"]
