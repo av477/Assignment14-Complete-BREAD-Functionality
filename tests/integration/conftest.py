@@ -46,3 +46,26 @@ def client(db_session):
         yield TestClient(app)
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def make_user(client):
+    """Register and log in a user; returns ``{"id", "headers"}``.
+
+    ``headers`` holds ``Authorization: Bearer <token>``, ready to pass to
+    the calculation routes, which all need a logged-in user.
+    """
+
+    def _make(username: str = "calc_owner") -> dict:
+        password = "Secret123"
+        registered = client.post(
+            "/users/register",
+            json={"username": username, "email": f"{username}@example.com", "password": password},
+        )
+        assert registered.status_code == 201
+        login = client.post("/users/login", json={"username": username, "password": password})
+        assert login.status_code == 200
+        token = login.json()["access_token"]
+        return {"id": registered.json()["id"], "headers": {"Authorization": f"Bearer {token}"}}
+
+    return _make

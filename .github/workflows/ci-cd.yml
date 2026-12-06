@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 env:
-  IMAGE_NAME: 601_module_13-jwt_login_registration
+  IMAGE_NAME: assignment14-complete-bread-functionality
 
 jobs:
   test:
