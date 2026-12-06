@@ -1,6 +1,6 @@
 """FastAPI application: calculator, register and login pages, users and calculations.
 
-Pages: GET / (calculator), GET /register, GET /login.
+Pages: GET / (calculator), GET /my-calculations (BREAD), GET /register, GET /login.
 Auth:  POST /register and POST /login return a JWT (bad input -> 400,
        wrong password -> 401). /users/register and /users/login are the
        older username-based versions and still work.
@@ -104,6 +104,13 @@ def register_page(request: Request):
 @app.get("/login", response_class=HTMLResponse, include_in_schema=False)
 def login_page(request: Request):
     return templates.TemplateResponse(request, "login.html")
+
+
+@app.get("/my-calculations", response_class=HTMLResponse, include_in_schema=False)
+def my_calculations_page(request: Request):
+    """Front end for the BREAD routes. The page itself is public; it reads
+    the stored login token and asks the API for the user's calculations."""
+    return templates.TemplateResponse(request, "my_calculations.html")
 
 
 @app.get("/health")

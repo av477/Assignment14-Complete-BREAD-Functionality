@@ -36,7 +36,9 @@
             border-radius: 12px;
             padding: 24px;
         }
-        nav { display: flex; gap: 16px; margin-bottom: 16px; font-size: 0.9rem; }
+        /* Pages with a table (My calculations) need more room. */
+        main.wide { max-width: 760px; }
+        nav { display: flex; flex-wrap: wrap; gap: 16px; margin-bottom: 16px; font-size: 0.9rem; }
         nav a { color: var(--accent); text-decoration: none; }
         nav a[aria-current="page"] { font-weight: 700; color: var(--text); }
         h1 { margin: 0 0 4px; font-size: 1.5rem; }
@@ -90,6 +92,7 @@
         #account span { overflow-wrap: anywhere; }
         #logout-button {
             width: auto;
+            white-space: nowrap;
             margin: 0;
             padding: 4px 10px;
             font-size: 0.85rem;
@@ -100,9 +103,10 @@
     </style>
 </head>
 <body>
-<main>
+<main class="{% block main_class %}{% endblock %}">
     <nav>
         <a href="/" {% if page == "calculator" %}aria-current="page"{% endif %}>Calculator</a>
+        <a href="/my-calculations" {% if page == "calculations" %}aria-current="page"{% endif %}>My calculations</a>
         <a href="/register" {% if page == "register" %}aria-current="page"{% endif %}>Register</a>
         <a href="/login" {% if page == "login" %}aria-current="page"{% endif %}>Log in</a>
     </nav>
@@ -193,6 +197,8 @@
         clearToken();
         account.hidden = true;
         accountName.textContent = "";
+        // Lets a page react, e.g. My calculations hides the user's data.
+        document.dispatchEvent(new Event("logged-out"));
     });
 
     refreshAccount();
