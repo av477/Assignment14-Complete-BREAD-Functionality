@@ -7,7 +7,8 @@ the front end is plain HTML and JavaScript, and the project is tested with
 pytest (unit and integration) and Playwright (browser end-to-end tests).
 
 - **GitHub repository:** https://github.com/av477/Assignment14-Complete-BREAD-Functionality
-- **Docker Hub image:** `<your-dockerhub-username>/assignment14-complete-bread-functionality`
+- **Docker Hub repository:** [av477/assignment14-complete-bread-functionality](https://hub.docker.com/r/av477/assignment14-complete-bread-functionality)
+- **Reflection:** [REFLECTION.md](REFLECTION.md)
 
 ---
 
@@ -382,7 +383,7 @@ requests to `main`.
    - scans it with **Trivy** and fails if it finds CRITICAL or HIGH
      vulnerabilities that already have a fix available
    - on a push to `main`, pushes it to Docker Hub as
-     `<your-dockerhub-username>/assignment14-complete-bread-functionality`
+     [`av477/assignment14-complete-bread-functionality`](https://hub.docker.com/r/av477/assignment14-complete-bread-functionality)
      with the tags `latest` and the commit SHA
 
 **Set up Docker Hub publishing once:**
@@ -395,15 +396,36 @@ requests to `main`.
    - `DOCKERHUB_TOKEN`: the access token from step 1
 3. Push to `main`. The image appears on Docker Hub after the workflow finishes.
 
-**Run the published image:**
+**Run the published image from Docker Hub:**
+
+Docker Hub repository:
+**https://hub.docker.com/r/av477/assignment14-complete-bread-functionality**
+
+The image needs a PostgreSQL database. The container runs the migrations
+(`alembic upgrade head`) every time it starts.
 
 ```bash
-docker pull <your-dockerhub-username>/assignment14-complete-bread-functionality:latest
+docker pull av477/assignment14-complete-bread-functionality:latest
+
+# A network so the app can reach the database by name
+docker network create bread-net
+
+docker run -d --name bread-db --network bread-net \
+  -e POSTGRES_USER=appuser -e POSTGRES_PASSWORD=apppassword -e POSTGRES_DB=secure_users \
+  postgres:17
+
+docker run -d --name bread-api --network bread-net -p 8000:8000 \
+  -e DATABASE_URL=postgresql+psycopg2://appuser:apppassword@bread-db:5432/secure_users \
+  -e JWT_SECRET_KEY=change-me-to-a-long-random-value \
+  av477/assignment14-complete-bread-functionality:latest
 ```
 
-The image needs a PostgreSQL database; the simplest way to run it is with this
-repository's `docker-compose.yml`. The container runs the migrations
-(`alembic upgrade head`) every time it starts.
+Then open http://localhost:8000. (If the app starts before the database is
+ready, run `docker restart bread-api`.) To clean up:
+
+```bash
+docker rm -f bread-api bread-db && docker network rm bread-net
+```
 
 ---
 

@@ -75,6 +75,60 @@ operations.
   registers its own user with a random email. This keeps the tests from
   affecting each other.
 
+## Deployment: Docker, CI/CD and Docker Hub
+
+### Running the app in containers
+
+The app runs with `docker compose` as three services: PostgreSQL (`db`), a
+one-off `migrate` service that runs `alembic upgrade head`, and the `api`.
+Two details mattered:
+
+- **Start order.** The API must not start before the database accepts
+  connections and the tables exist. `depends_on` with
+  `condition: service_healthy` (database health check with `pg_isready`) and
+  `condition: service_completed_successfully` (migrations finished) solves this
+  without any "sleep and hope" scripts.
+- **Migrations instead of `create_all()`.** The schema is created and changed
+  only by Alembic, both locally and in CI. CI also runs `alembic check`, which
+  fails if a model was changed without a matching migration. This catches a
+  mistake that would otherwise only show up after deployment.
+
+### The CI/CD pipeline
+
+Every push runs the GitHub Actions workflow:
+
+1. **Test job:** a PostgreSQL 17 service container, migrations, unit tests,
+   integration tests with a **90 % coverage minimum**, then Chromium and the
+   Playwright tests. Running the browser tests in CI was the biggest change from
+   earlier assignments: a broken page now blocks the deployment, not just a
+   broken API.
+2. **Image job:** runs only if all tests pass. It builds the Docker image,
+   scans it with **Trivy**, and on `main` pushes it to Docker Hub
+   (`av477/assignment14-complete-bread-functionality`) tagged both `latest`
+   and with the commit SHA. The SHA tag means any deployed version can be
+   traced back to its exact commit.
+
+### What I learned from deployment
+
+- **Security scanning can fail a build that has nothing to do with my code.**
+  Trivy reports vulnerabilities in the operating-system packages of the base
+  image. The Dockerfile runs `apt-get upgrade` so the image includes the latest
+  Debian security fixes, and the scan only fails on problems that already have
+  a fix available.
+- **Least privilege in the container.** The app runs as an unprivileged `app`
+  user, not root, and has a `HEALTHCHECK` that calls `/health`, so Docker can
+  tell when the app is actually ready.
+- **Secrets stay out of the repository.** The Docker Hub token is stored as a
+  GitHub Actions secret (`DOCKERHUB_TOKEN`), and the workflow stops with a
+  clear error message if the secrets are missing instead of failing in an
+  unclear way. The JWT signing key comes from an environment variable;
+  the value in `docker-compose.yml` is only a local development default.
+- **Image naming.** Because I copied the previous assignment, the workflow was
+  still set to push to the Assignment 13 image name. Renaming it to
+  `assignment14-complete-bread-functionality` (Docker image names must be
+  lowercase) made sure this assignment gets its own Docker Hub repository
+  instead of overwriting the old one.
+
 ## Challenges
 
 - **A test that passed by luck.** I wrote an integration test that checked
